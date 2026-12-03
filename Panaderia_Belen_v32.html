@@ -2387,7 +2387,7 @@
     <div class="page" id="page-simulacion">
       <div class="page-hero">
         <h2>⚖️ Simulación Financiera — Receta Tradicional vs. Optimizada</h2>
-        <p>Compará costos cambiando cantidades de ingredientes · Ideal para evaluar sustitución de materias grasas</p>
+        <p>1) Elegí una receta y cambiá cantidades: los cuadros de Comparación y Resultado muestran el efecto · 2) Más abajo, probá reemplazar un insumo por otro</p>
       </div>
       <div class="card">
         <div class="card-header"><h3>🧪 Selector de Receta</h3></div>
@@ -2403,9 +2403,19 @@
         </div>
       </div>
       <div id="sim-tabla-wrap"></div>
+      <div class="dash-grid" style="margin-top:16px;margin-bottom:8px">
+        <div class="card">
+          <div class="card-header"><h3>📊 Comparación de Costos</h3></div>
+          <div class="mini-bar-chart" id="sim-chart"></div>
+        </div>
+        <div class="card">
+          <div class="card-header"><h3>💡 Resultado de la Simulación</h3></div>
+          <div id="sim-resultado" style="padding:20px"></div>
+        </div>
+      </div>
 
       <div class="card" style="margin-top:16px">
-        <div class="card-header"><h3>🔁 Reemplazo de Insumos — comparar harinas, marcas y similares</h3></div>
+        <div class="card-header"><h3>🔁 Reemplazo de Insumos — comparar harinas, marcas y similares <span style="font-weight:400;font-size:12px;opacity:.85">(resultado y barras en este mismo cuadro)</span></h3></div>
         <div class="modal-body">
           <div class="form-grid">
             <div class="form-group">
@@ -2428,16 +2438,6 @@
             </div>
           </div>
           <div id="swap-resultado" style="margin-top:12px"><div class="empty-state"><div class="es-icon">🔁</div><h4>Compará insumos</h4><p>Elegí una receta, el ingrediente y su reemplazo (ej: Harina 000 → Harina 0000, u otra marca)</p></div></div>
-        </div>
-      </div>
-      <div class="dash-grid" style="margin-top:16px">
-        <div class="card">
-          <div class="card-header"><h3>📊 Comparación de Costos</h3></div>
-          <div class="mini-bar-chart" id="sim-chart"></div>
-        </div>
-        <div class="card">
-          <div class="card-header"><h3>💡 Resultado de la Simulación</h3></div>
-          <div id="sim-resultado" style="padding:20px"></div>
         </div>
       </div>
     </div>
@@ -17468,7 +17468,7 @@ function kxPurgarArchivados(){
 });
 
 // Número de versión visible
-const BELEN_BUILD = '38.9';
+const BELEN_BUILD = '39.0';
 (function(){
   document.title = document.title.replace(/v\d+(\.\d+)?/, 'v'+BELEN_BUILD);
   document.querySelectorAll('.sidebar-brand div').forEach(d=>{ if(/^v\d+(\.\d+)?$/.test(d.textContent.trim())) d.textContent = 'v'+BELEN_BUILD; });
@@ -23752,6 +23752,224 @@ function kxPkgVigilar(nombre){
   window[nombre] = w;
 }
 ['guardarOrdenProduccion','confirmarEdicionOrden','kxPpEjecutar','confirmarEliminacionOrden'].forEach(kxPkgVigilar);
+
+</script>
+<script>
+
+// ═══════════════════════════════════════════════════════════════
+// v39.0 — SIMULACIÓN DE COSTOS con el costo COMPLETO
+//   · Tabla editable con masa, relleno y decorado (y packaging informativo).
+//   · Totales por lote y por unidad (masa + relleno + decorado + packaging).
+//   · Los cuadros "Comparación" y "Resultado" van pegados al simulador.
+//   · Reemplazo de insumos: costo completo, todas las secciones, barras propias
+//     y alternativas de la misma categoría primero.
+// ═══════════════════════════════════════════════════════════════
+const KX_SIM_SECS = [
+  ['ingredientes', '🥖 MASA', 'cantidad por lote'],
+  ['relleno', '🍯 RELLENO', null],
+  ['decorado', '🎨 DECORADO / TERMINACIÓN', null],
+];
+function kxSimPU(ing){
+  if(ing.rec){ const s = getReceta(ing.rec); const kg = s ? pesoTotalReceta(s) : 0; return s && kg>0 ? calcCostoReceta(s,1)/kg : 0; }
+  const i = getInsumo(ing.ins); return i ? Number(i.precio)||0 : 0;
+}
+function kxSimNom(ing){
+  if(ing.rec){ const s = getReceta(ing.rec); return { nom: s ? '📋 '+s.nombre : '?', uom:'kg' }; }
+  const i = getInsumo(ing.ins); return { nom: i ? i.desc : '?', uom: i ? i.uom : '' };
+}
+function kxSimUnd(rec, c){ return rec.esAlfajor ? (Number(c.alfajores)||0) : (Number(c.piezas)||0); }
+function kxSimModoTxt(rec, sec){ return rec[sec+'Modo']==='lote' ? 'cantidad por lote completo' : 'cantidad por unidad × rinde del lote'; }
+function kxSimFactor(rec, sec, c){
+  if(sec==='ingredientes') return 1;
+  return rec[sec+'Modo']==='lote' ? 1 : kxSimUnd(rec, c);
+}
+function kxSimTotales(rec){
+  let c = {}; try{ c = calcularRendimientoCompleto(rec) || {}; }catch(_){}
+  const und = kxSimUnd(rec, c);
+  const lote = kxCostoLote(rec, 1);
+  const unidad = und>0 ? lote/und : 0;
+  let pkg = 0; try{ pkg = kxPkgCostoLote(rec, c); }catch(_){}
+  return { c, und, lote, unidad, pkg, ud: c.modoPorciones ? 'porción' : (rec.esAlfajor ? 'alfajor' : 'unidad') };
+}
+function kxSimBarras(items){
+  const max = Math.max(1, ...items.map(x=>x.v||0));
+  return items.map(x=>`<div class="bar-row"><span class="bar-label">${x.l}</span>
+    <div class="bar-track"><div class="bar-fill" style="width:${((x.v||0)/max*100).toFixed(1)}%;${x.c?'background:'+x.c:''}"></div></div>
+    <span class="bar-val">${fmt$(x.v||0)}</span></div>`).join('');
+}
+
+window.cargarSimulacion = cargarSimulacion = function(){
+  const recId = document.getElementById('sim-receta').value;
+  const wrap = document.getElementById('sim-tabla-wrap');
+  const rec = recId ? getReceta(recId) : null;
+  if(!rec){ wrap.innerHTML = ''; window.simRecetaActual = null;
+    document.getElementById('sim-chart').innerHTML = '';
+    document.getElementById('sim-resultado').innerHTML = '<div class="empty-state"><div class="es-icon">⚖️</div><h4>Elegí una receta arriba</h4><p>y cambiá las cantidades para comparar la fórmula tradicional contra la optimizada</p></div>';
+    return; }
+  window.simRecetaActual = rec;
+  const t0 = kxSimTotales(rec);
+  let filas = '';
+  KX_SIM_SECS.forEach(([sec, titulo])=>{
+    const lista = rec[sec] || [];
+    if(!lista.length) return;
+    filas += `<tr><td colspan="5" style="background:var(--miga,#f6efe3);font-weight:800;font-size:11px;letter-spacing:.5px;padding:6px 14px">${titulo} <span style="font-weight:400;color:var(--texto-2)">— ${sec==='ingredientes'?'cantidad por lote':kxSimModoTxt(rec, sec)}</span></td></tr>`;
+    lista.forEach((ing, idx)=>{
+      const n = kxSimNom(ing); const q = Number(ing.qty)||0;
+      const costo = q * kxSimPU(ing) * kxSimFactor(rec, sec, t0.c);
+      filas += `<tr>
+        <td>${kxEsc(n.nom)}</td>
+        <td>${fmtQ(q, n.uom)} ${n.uom}</td>
+        <td>${fmt$(costo)}</td>
+        <td><input type="number" step="0.001" min="0" value="${q}" data-sec="${sec}" data-idx="${idx}" class="sim-qty-input"
+          style="width:100px;padding:6px 8px;border:1.5px solid var(--borde);border-radius:6px;font-size:12px" oninput="recalcularSimulacion()"></td>
+        <td class="sim-costo-nuevo" data-sec="${sec}" data-idx="${idx}">${fmt$(costo)}</td>
+      </tr>`;
+    });
+  });
+  if(t0.pkg>0) filas += `<tr><td colspan="5" style="background:var(--miga,#f6efe3);font-weight:800;font-size:11px;letter-spacing:.5px;padding:6px 14px">📦 PACKAGING <span style="font-weight:400;color:var(--texto-2)">— se edita en la receta o en Packaging</span></td></tr>
+    <tr><td>${materialesPackagingDeReceta(rec.id).map(m=>kxEsc(m.nombre)).join(', ')}</td><td>${fmtN(costoPackagingPorReceta(rec.id))} $/${t0.ud}</td><td>${fmt$(t0.pkg)}</td><td style="font-size:11px;color:var(--texto-2)">cambia con el rinde</td><td id="sim-pkg-nuevo">${fmt$(t0.pkg)}</td></tr>`;
+  const sinRinde = !(t0.und>0) ? `<div class="alert alert-warn" style="margin:12px 14px 0">⚠️ La receta no tiene peso por pieza ni porciones: no se puede calcular el costo por unidad ni costear relleno/decorado por unidad.</div>` : '';
+  wrap.innerHTML = `<div class="card" style="margin-top:16px">
+    <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <h3>🧪 ${kxEsc(rec.nombre)} — Fórmula Tradicional vs. Optimizada</h3>
+      <button type="button" class="btn-secondary" style="font-size:12px" onclick="cargarSimulacion()">↺ Volver a la original</button>
+    </div>${sinRinde}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Ingrediente</th><th>Cantidad original</th><th>Costo original</th><th>Nueva cantidad (editable)</th><th>Costo nuevo</th></tr></thead>
+        <tbody id="sim-tbody">${filas}</tbody>
+        <tfoot>
+          <tr style="background:var(--miga-dk)"><td colspan="2" style="padding:10px 14px;font-weight:700;color:var(--corteza)">COSTO DEL LOTE <span style="font-weight:400;font-size:11px">(${kxEtiqLote(rec, t0.c)||'masa'})</span></td>
+            <td style="padding:10px 14px;font-weight:700" id="sim-total-original">${fmt$(t0.lote)}</td><td></td>
+            <td style="padding:10px 14px;font-weight:700;color:var(--trigo-dk)" id="sim-total-nuevo">${fmt$(t0.lote)}</td></tr>
+          <tr><td colspan="2" style="padding:8px 14px;font-weight:600">Rinde del lote</td>
+            <td style="padding:8px 14px">${fmtN(Math.round(t0.und))} ${t0.ud==='unidad'?'unidades':t0.ud+(t0.ud==='porción'?'es':'es')}</td><td></td>
+            <td style="padding:8px 14px" id="sim-und-nuevo">${fmtN(Math.round(t0.und))}</td></tr>
+          <tr style="background:var(--miga-dk)"><td colspan="2" style="padding:10px 14px;font-weight:700;color:var(--corteza)">COSTO POR ${t0.ud.toUpperCase()}</td>
+            <td style="padding:10px 14px;font-weight:700">${t0.und>0?fmt$(t0.unidad):'—'}</td><td></td>
+            <td style="padding:10px 14px;font-weight:700;color:var(--trigo-dk)" id="sim-unidad-nuevo">${t0.und>0?fmt$(t0.unidad):'—'}</td></tr>
+        </tfoot>
+      </table>
+    </div>
+  </div>`;
+  recalcularSimulacion();
+};
+
+window.recalcularSimulacion = recalcularSimulacion = function(){
+  const rec = window.simRecetaActual; if(!rec) return;
+  const nuevo = JSON.parse(JSON.stringify(rec));
+  document.querySelectorAll('.sim-qty-input').forEach(inp=>{
+    const sec = inp.dataset.sec, idx = +inp.dataset.idx;
+    const v = parseFloat(String(inp.value).replace(',','.'));
+    if(nuevo[sec] && nuevo[sec][idx]) nuevo[sec][idx].qty = isFinite(v) && v>=0 ? v : 0;
+  });
+  const t0 = kxSimTotales(rec), t1 = kxSimTotales(nuevo);
+  KX_SIM_SECS.forEach(([sec])=>{
+    (nuevo[sec]||[]).forEach((ing, idx)=>{
+      const cell = document.querySelector(`.sim-costo-nuevo[data-sec="${sec}"][data-idx="${idx}"]`);
+      if(cell) cell.textContent = fmt$((Number(ing.qty)||0) * kxSimPU(ing) * kxSimFactor(nuevo, sec, t1.c));
+    });
+  });
+  const set = (id, txt)=>{ const e = document.getElementById(id); if(e) e.textContent = txt; };
+  set('sim-total-original', fmt$(t0.lote)); set('sim-total-nuevo', fmt$(t1.lote));
+  set('sim-und-nuevo', fmtN(Math.round(t1.und))); set('sim-unidad-nuevo', t1.und>0 ? fmt$(t1.unidad) : '—');
+  set('sim-pkg-nuevo', fmt$(t1.pkg));
+
+  const porUnidad = t0.und>0 && t1.und>0;
+  const a = porUnidad ? t0.unidad : t0.lote, b = porUnidad ? t1.unidad : t1.lote;
+  const dif = a - b; const pct = a>0 ? dif/a*100 : 0;
+  const ud = t0.ud;
+  document.getElementById('sim-chart').innerHTML =
+    (porUnidad ? `<div style="font-size:11px;font-weight:700;color:var(--texto-2);margin:2px 0 4px">POR ${ud.toUpperCase()}</div>` + kxSimBarras([{l:'Tradicional',v:t0.unidad,c:'var(--corteza)'},{l:'Optimizada',v:t1.unidad}]) : '') +
+    `<div style="font-size:11px;font-weight:700;color:var(--texto-2);margin:${porUnidad?'12px':'2px'} 0 4px">POR LOTE</div>` +
+    kxSimBarras([{l:'Tradicional',v:t0.lote,c:'var(--corteza)'},{l:'Optimizada',v:t1.lote}]);
+  const cls = dif>0.005 ? 'alert-ok' : dif<-0.005 ? 'alert-warn' : 'alert-info';
+  const base = porUnidad ? `por ${ud}` : 'por lote';
+  const texto = dif>0.005 ? `✅ Ahorro de ${fmt$(dif)} ${base} (${fmtN(pct)}%)`
+    : dif<-0.005 ? `⚠️ Aumento de ${fmt$(-dif)} ${base} (${fmtN(-pct)}%)` : 'Sin diferencia de costo todavía: cambiá alguna cantidad en la tabla';
+  const cambioRinde = porUnidad && Math.round(t0.und)!==Math.round(t1.und)
+    ? `<div class="alert alert-info" style="margin-top:10px;margin-bottom:0"><div>ℹ️ Con las cantidades nuevas el lote rinde <strong>${fmtN(Math.round(t1.und))}</strong> en vez de <strong>${fmtN(Math.round(t0.und))}</strong>. Por eso conviene comparar por ${ud}, no por lote.</div></div>` : '';
+  document.getElementById('sim-resultado').innerHTML = `
+    <div class="alert ${cls}" style="margin-bottom:0">${texto}</div>
+    <div style="margin-top:12px;font-size:13px;line-height:1.7">
+      ${porUnidad?`Costo por ${ud}: <strong>${fmt$(t0.unidad)}</strong> → <strong>${fmt$(t1.unidad)}</strong><br>`:''}
+      Costo del lote: <strong>${fmt$(t0.lote)}</strong> → <strong>${fmt$(t1.lote)}</strong> (${t0.lote-t1.lote>=0?'ahorro':'aumento'} de ${fmt$(Math.abs(t0.lote-t1.lote))})
+    </div>${cambioRinde}
+    <div style="margin-top:10px;font-size:11px;color:var(--texto-2)">Incluye ${kxEtiqLote(rec, t0.c)||'masa'}. Es solo simulación: la receta no se modifica.</div>`;
+};
+
+// ── Reemplazo de insumos con costo completo ──
+window.cargarSwapIngredientes = cargarSwapIngredientes = function(){
+  const recId = document.getElementById('swap-receta').value;
+  const selIng = document.getElementById('swap-ing');
+  document.getElementById('swap-alt').innerHTML = '<option value="">—</option>';
+  const rec = getReceta(recId);
+  if(!rec){ selIng.innerHTML = '<option value="">—</option>'; return; }
+  const vistos = new Set(); let ops = '';
+  KX_SIM_SECS.forEach(([sec, titulo])=>{
+    const items = (rec[sec]||[]).filter(ing=>ing.ins && !vistos.has(ing.ins));
+    if(!items.length) return;
+    ops += `<optgroup label="${titulo.replace(/^\S+\s/,'')}">` + items.map(ing=>{ vistos.add(ing.ins); const ins = getInsumo(ing.ins);
+      return ins ? `<option value="${ing.ins}">${kxEsc(ins.desc)} (${fmtQ(ing.qty, ins.uom)} ${ins.uom} · ${fmt$(ins.precio)})</option>` : ''; }).join('') + '</optgroup>';
+  });
+  selIng.innerHTML = '<option value="">Elegir ingrediente…</option>' + ops;
+  document.getElementById('swap-resultado').innerHTML = '<div class="empty-state"><div class="es-icon">🔁</div><h4>Ahora elegí el ingrediente a reemplazar</h4><p></p></div>';
+};
+window.cargarSwapAlternativas = cargarSwapAlternativas = function(){
+  const insId = document.getElementById('swap-ing').value;
+  const selAlt = document.getElementById('swap-alt');
+  const actual = getInsumo(insId);
+  if(!actual){ selAlt.innerHTML = '<option value="">—</option>'; return; }
+  const u = x=>String(x||'').toLowerCase();
+  const activos = DB.inventario.filter(i=>i.id!==insId && (i.estado||'Activo')==='Activo').sort((a,b)=>String(a.desc).localeCompare(String(b.desc),'es'));
+  const mismaCat = activos.filter(i=>actual.cat && i.cat===actual.cat && u(i.uom)===u(actual.uom));
+  const mismaUom = activos.filter(i=>!mismaCat.includes(i) && u(i.uom)===u(actual.uom));
+  const otras = activos.filter(i=>u(i.uom)!==u(actual.uom));
+  const op = i=>`<option value="${i.id}">${kxEsc(i.desc)} (${i.uom} · ${fmt$(i.precio)})</option>`;
+  selAlt.innerHTML = '<option value="">Elegir reemplazo…</option>' +
+    (mismaCat.length?`<optgroup label="Misma categoría (${kxEsc(actual.cat)}) — reemplazos directos">${mismaCat.map(op).join('')}</optgroup>`:'') +
+    (mismaUom.length?`<optgroup label="Otras categorías, misma unidad (${actual.uom}) — revisar si sirve igual">${mismaUom.map(op).join('')}</optgroup>`:'') +
+    (otras.length?`<optgroup label="Otras unidades — revisar equivalencia">${otras.map(op).join('')}</optgroup>`:'');
+};
+window.calcularSwap = calcularSwap = function(){
+  const recId = document.getElementById('swap-receta').value;
+  const insId = document.getElementById('swap-ing').value;
+  const altId = document.getElementById('swap-alt').value;
+  const out = document.getElementById('swap-resultado');
+  const rec = getReceta(recId), actual = getInsumo(insId), alt = getInsumo(altId);
+  if(!rec || !actual || !alt) return;
+  const nuevo = JSON.parse(JSON.stringify(rec));
+  const donde = [];
+  KX_SIM_SECS.forEach(([sec, titulo])=>{ (nuevo[sec]||[]).forEach(ing=>{ if(ing.ins===insId){ ing.ins = altId; donde.push(`${fmtQ(ing.qty, actual.uom)} ${actual.uom} en ${titulo.replace(/^\S+\s/,'').toLowerCase()}`); } }); });
+  const t0 = kxSimTotales(rec), t1 = kxSimTotales(nuevo);
+  const dif = t1.lote - t0.lote; const pct = t0.lote>0 ? dif/t0.lote*100 : 0;
+  const mejora = dif < 0; const col = mejora ? 'var(--vapor-dk)' : (dif>0 ? 'var(--alerta)' : 'var(--texto)');
+  const porUnidad = t0.und>0;
+  const avisoUom = String(actual.uom||'').toLowerCase()!==String(alt.uom||'').toLowerCase()
+    ? `<div class="alert alert-warn" style="margin-top:10px;margin-bottom:0">⚠️ Las unidades no coinciden (${actual.uom} vs ${alt.uom}): la comparación asume la misma cantidad, revisá la equivalencia.</div>` : '';
+  const avisoCat = actual.cat && alt.cat && actual.cat!==alt.cat
+    ? `<div class="alert alert-warn" style="margin-top:10px;margin-bottom:0">⚠️ ${kxEsc(actual.desc)} es <strong>${kxEsc(actual.cat)}</strong> y ${kxEsc(alt.desc)} es <strong>${kxEsc(alt.cat)}</strong>: no son el mismo tipo de insumo. El número sale, pero puede no ser un reemplazo real en la fórmula.</div>` : '';
+  out.innerHTML = `
+    <div style="background:${mejora?'var(--vapor)':'var(--alerta-lt)'};border-radius:10px;padding:14px 16px">
+      <div style="font-size:13px;margin-bottom:8px"><strong>${kxEsc(actual.desc)}</strong> → <strong>${kxEsc(alt.desc)}</strong> · ${donde.join(' + ')}</div>
+      <div style="display:flex;flex-wrap:wrap;gap:10px 26px;align-items:center">
+        <div><div style="font-size:10px;font-weight:700;color:var(--texto-2);text-transform:uppercase">Costo lote actual</div>
+          <div style="font-family:'Playfair Display',serif;font-size:18px;font-weight:700">${fmt$(t0.lote)}</div></div>
+        <div style="font-size:20px">→</div>
+        <div><div style="font-size:10px;font-weight:700;color:var(--texto-2);text-transform:uppercase">Con el reemplazo</div>
+          <div style="font-family:'Playfair Display',serif;font-size:18px;font-weight:700;color:${col}">${fmt$(t1.lote)}</div></div>
+        <div><div style="font-size:10px;font-weight:700;color:var(--texto-2);text-transform:uppercase">Diferencia</div>
+          <div style="font-size:16px;font-weight:700;color:${col}">${dif>0?'+':''}${fmt$(dif)} (${pct>=0?'+':''}${fmtN(pct)}%)</div></div>
+      </div>
+      ${porUnidad?`<div style="margin-top:8px;font-size:13px">Costo por ${t0.ud}: <strong>${fmt$(t0.unidad)}</strong> → <strong style="color:${col}">${fmt$(t1.unidad)}</strong></div>`:''}
+      <div class="mini-bar-chart" style="margin-top:10px;background:#fff;border-radius:8px;padding:8px 10px">
+        ${porUnidad ? `<div style="font-size:10px;font-weight:700;color:var(--texto-2)">POR ${t0.ud.toUpperCase()}</div>`+kxSimBarras([{l:'Actual',v:t0.unidad,c:'var(--corteza)'},{l:'Reemplazo',v:t1.unidad}]) : ''}
+        <div style="font-size:10px;font-weight:700;color:var(--texto-2);margin-top:${porUnidad?'8px':'0'}">POR LOTE</div>${kxSimBarras([{l:'Actual',v:t0.lote,c:'var(--corteza)'},{l:'Reemplazo',v:t1.lote}])}
+      </div>
+      <div style="font-size:11px;color:var(--texto-2);margin-top:8px">${mejora?'💰 El reemplazo ABARATA la receta.':dif>0?'📈 El reemplazo ENCARECE la receta.':'Sin diferencia de costo.'} Incluye ${kxEtiqLote(rec, t0.c)||'masa'}. Es solo simulación: la receta no se modifica.</div>
+    </div>
+    ${avisoCat}${avisoUom}`;
+};
 
 </script>
 </body>
