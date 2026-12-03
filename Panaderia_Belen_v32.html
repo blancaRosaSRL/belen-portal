@@ -1141,7 +1141,7 @@
       <!-- BÚSQUEDA GLOBAL -->
       <div class="global-search-wrap" id="global-search-wrap">
         <input class="global-search-input" id="global-search-input" type="text"
-          placeholder="🔍 Buscar insumo, receta, proveedor…"
+          placeholder="🔍 Buscar insumo, receta (nombre o número), proveedor…"
           oninput="busquedaGlobal(this.value)"
           onkeydown="busquedaGlobalKey(event)"
           autocomplete="off">
@@ -4999,7 +4999,7 @@ function busquedaGlobal(q){
   const resultados = [];
 
   // Inventario / Insumos
-  DB.inventario.filter(i=>(i.desc||'').toLowerCase().includes(term)).slice(0,5).forEach(i=>{
+  DB.inventario.filter(i=>kxSinTildes(i.desc).includes(kxSinTildes(term)) || kxSinTildes(i.id)===kxSinTildes(term)).slice(0,5).forEach(i=>{
     resultados.push({
       grupo:'📦 Insumos', icono:'📦',
       nombre: i.desc,
@@ -5022,12 +5022,13 @@ function busquedaGlobal(q){
     });
 
   // Recetas
-  DB.recetas.filter(r=>(r.nombre||'').toLowerCase().includes(term)).slice(0,4).forEach(r=>{
+  DB.recetas.filter(r=>kxSinTildes(r.nombre).includes(kxSinTildes(term)) || (/^\d+$/.test(term) && kxNumReceta(r.id)===term) || kxSinTildes(r.id).startsWith(kxSinTildes(term)))
+    .sort((a,b)=>(kxNumReceta(b.id)===term)-(kxNumReceta(a.id)===term)).slice(0,5).forEach(r=>{
     resultados.push({
       grupo:'📖 Recetas', icono:'📖',
       nombre: r.nombre,
-      sub: `${r.id} · ${fmt$(calcCostoReceta(r,1))} costo`,
-      accion: ()=>{ irAPagina('recetas'); cerrarBusquedaGlobal(); }
+      sub: `${r.id} · ${fmt$(kxCostoLote(r,1))} costo por lote`,
+      accion: ()=>kxIrAReceta(r)
     });
   });
 
@@ -17468,7 +17469,7 @@ function kxPurgarArchivados(){
 });
 
 // Número de versión visible
-const BELEN_BUILD = '39.0';
+const BELEN_BUILD = '39.1';
 (function(){
   document.title = document.title.replace(/v\d+(\.\d+)?/, 'v'+BELEN_BUILD);
   document.querySelectorAll('.sidebar-brand div').forEach(d=>{ if(/^v\d+(\.\d+)?$/.test(d.textContent.trim())) d.textContent = 'v'+BELEN_BUILD; });
@@ -23970,6 +23971,192 @@ window.calcularSwap = calcularSwap = function(){
     </div>
     ${avisoCat}${avisoUom}`;
 };
+
+</script>
+<script>
+
+// ═══════════════════════════════════════════════════════════════
+// v39.1 — BÚSQUEDA ESCRIBIENDO EN TODAS LAS LISTAS DESPLEGABLES
+//   · Cualquier lista desplegable con 8 opciones o más se abre con un
+//     cuadro de búsqueda: escribís y aparecen las coincidencias
+//     (sin importar tildes ni mayúsculas, por nombre o por número).
+//   · Recetas: se puede buscar por número de receta (ej.: 131 → REC131-2982).
+// ═══════════════════════════════════════════════════════════════
+function kxSinTildes(t){ return String(t==null?'':t).normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase(); }
+function kxCompacto(t){ return kxSinTildes(t).replace(/([a-z])\1+/g,'$1'); }  // pannetone = panetone
+function kxNumReceta(id){ const m = String(id||'').match(/^REC0*(\d+)/i); return m ? m[1] : ''; }
+
+// ── Combo con buscador ──
+const KX_COMBO_MIN = 8;
+let _kxCombo = null;   // {sel, pop, inp, list, items, idx}
+function kxComboApto(sel){
+  return sel && sel.tagName==='SELECT' && !sel.multiple && !(sel.size>1) && !sel.disabled
+    && !sel.classList.contains('kx-no-combo') && sel.options.length >= KX_COMBO_MIN;
+}
+function kxComboCerrar(volverFoco){
+  if(!_kxCombo) return;
+  const s = _kxCombo.sel;
+  _kxCombo.pop.remove(); _kxCombo = null;
+  if(volverFoco) try{ s.focus({preventScroll:true}); }catch(_){}
+}
+function kxComboAbrir(sel, texto){
+  kxComboCerrar();
+  const r = sel.getBoundingClientRect();
+  const pop = document.createElement('div');
+  pop.className = 'kx-combo-pop';
+  const ancho = Math.min(Math.max(r.width, 300), window.innerWidth - 16);
+  const izq = Math.max(8, Math.min(r.left, window.innerWidth - ancho - 8));
+  const abajo = window.innerHeight - r.bottom;
+  const alto = Math.min(380, Math.max(abajo, r.top) - 12);
+  pop.style.cssText = `position:fixed;left:${izq}px;width:${ancho}px;z-index:100000;background:#fff;border:1.5px solid var(--trigo,#C8860A);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.22);display:flex;flex-direction:column;overflow:hidden;max-height:${alto}px;` +
+    (abajo >= 220 || abajo >= r.top ? `top:${r.bottom+4}px;` : `bottom:${window.innerHeight - r.top + 4}px;`);
+  pop.innerHTML = `<input type="text" class="kx-combo-inp" placeholder="🔍 Escribí para buscar (nombre o número)…" autocomplete="off"
+      style="border:none;border-bottom:1px solid var(--borde,#e5d8c3);padding:10px 12px;font-size:14px;outline:none;font-family:'Inter',sans-serif;color:#2c1810;background:#fffdf8">
+    <div class="kx-combo-list" style="overflow-y:auto;flex:1"></div>`;
+  document.body.appendChild(pop);
+  const inp = pop.querySelector('.kx-combo-inp'), list = pop.querySelector('.kx-combo-list');
+  _kxCombo = { sel, pop, inp, list, items:[], idx:-1 };
+  inp.value = texto || '';
+  kxComboFiltrar();
+  inp.addEventListener('input', kxComboFiltrar);
+  inp.addEventListener('keydown', kxComboTecla);
+  list.addEventListener('mousedown', e=>e.preventDefault());
+  list.addEventListener('click', e=>{ const it = e.target.closest('.kx-combo-it'); if(it) kxComboElegir(+it.dataset.i); });
+  inp.focus(); const n = inp.value.length; try{ inp.setSelectionRange(n,n); }catch(_){}
+}
+function kxComboFiltrar(){
+  const c = _kxCombo; if(!c) return;
+  const q = kxSinTildes(c.inp.value).trim();
+  const terms = q.split(/\s+/).filter(Boolean);
+  const opts = [...c.sel.options];
+  const out = [];
+  opts.forEach((o, i)=>{
+    if(o.disabled || o.hidden) return;
+    const txt = kxSinTildes(o.text + ' ' + o.value);
+    if(terms.length){
+      const tc = kxCompacto(txt);
+      if(!terms.every(t=>txt.includes(t) || tc.includes(kxCompacto(t)))) return;
+    }
+    const palabras = txt.split(/[\s—·\-(),/]+/);
+    let p = 2;
+    if(terms.length){
+      const num = /^\d+$/.test(terms[0]) ? (kxNumReceta(o.value) || kxNumReceta(o.text.trim())) : '';
+      if(num && num===terms[0]) p = 0;
+      else if(terms.every(t=>palabras.some(w=>w.startsWith(t)))) p = 1;
+    }
+    out.push({ i, o, p, g: o.parentElement && o.parentElement.tagName==='OPTGROUP' ? o.parentElement.label : '' });
+  });
+  if(terms.length) out.sort((a,b)=>a.p-b.p || a.i-b.i);
+  c.items = out;
+  const actual = c.sel.selectedIndex;
+  c.idx = out.length ? Math.max(0, terms.length ? 0 : out.findIndex(x=>x.i===actual)) : -1;
+  let html = '', grupo = null;
+  const resaltar = s=>{ let h = kxEsc(s); return h; };
+  out.slice(0, 300).forEach((x, k)=>{
+    if(!terms.length && x.g!==grupo){ grupo = x.g; if(grupo) html += `<div style="padding:6px 12px 3px;font-size:10px;font-weight:800;letter-spacing:.5px;color:var(--texto-2,#7a6a5a);text-transform:uppercase;background:#faf5ec">${kxEsc(grupo)}</div>`; }
+    const vacia = x.o.value==='';
+    html += `<div class="kx-combo-it" data-i="${x.i}" data-k="${k}" style="padding:8px 12px;cursor:pointer;font-size:13px;border-bottom:1px solid #f3ece0;${vacia?'color:#9a8a7a;font-style:italic;':''}${x.i===actual?'font-weight:700;':''}">${resaltar(x.o.text)}${terms.length&&x.g?`<span style="font-size:10px;color:#9a8a7a"> · ${kxEsc(x.g)}</span>`:''}</div>`;
+  });
+  if(!out.length) html = `<div style="padding:14px 12px;font-size:13px;color:#9a8a7a">Sin coincidencias para "${kxEsc(c.inp.value)}"</div>`;
+  else if(out.length>300) html += `<div style="padding:8px 12px;font-size:11px;color:#9a8a7a">… y ${out.length-300} más: escribí más letras para achicar la lista</div>`;
+  c.list.innerHTML = html;
+  kxComboMarcar();
+}
+function kxComboMarcar(){
+  const c = _kxCombo; if(!c) return;
+  c.list.querySelectorAll('.kx-combo-it').forEach(el=>{
+    const on = +el.dataset.k===c.idx;
+    el.style.background = on ? 'var(--trigo-lt,#fdf0d5)' : '';
+    if(on) el.scrollIntoView({block:'nearest'});
+  });
+}
+function kxComboTecla(e){
+  const c = _kxCombo; if(!c) return;
+  if(e.key==='ArrowDown'){ e.preventDefault(); c.idx = Math.min(c.idx+1, Math.min(c.items.length,300)-1); kxComboMarcar(); }
+  else if(e.key==='ArrowUp'){ e.preventDefault(); c.idx = Math.max(c.idx-1, 0); kxComboMarcar(); }
+  else if(e.key==='Enter'){ e.preventDefault(); if(c.idx>=0 && c.items[c.idx]) kxComboElegir(c.items[c.idx].i); }
+  else if(e.key==='Escape'){ e.preventDefault(); kxComboCerrar(true); }
+  else if(e.key==='Tab'){ kxComboCerrar(false); }
+}
+function kxComboElegir(i){
+  const c = _kxCombo; if(!c) return;
+  const sel = c.sel;
+  const cambio = sel.selectedIndex !== i;
+  sel.selectedIndex = i;
+  kxComboCerrar(true);
+  if(cambio){
+    sel.dispatchEvent(new Event('input', {bubbles:true}));
+    sel.dispatchEvent(new Event('change', {bubbles:true}));
+  }
+}
+document.addEventListener('mousedown', e=>{
+  if(_kxCombo && !_kxCombo.pop.contains(e.target) && e.target!==_kxCombo.sel) kxComboCerrar(false);
+  const sel = e.target && e.target.closest ? e.target.closest('select') : null;
+  if(e.button!==0 || !kxComboApto(sel)) return;
+  e.preventDefault();
+  if(_kxCombo && _kxCombo.sel===sel){ kxComboCerrar(true); return; }
+  try{ sel.focus({preventScroll:true}); }catch(_){}
+  kxComboAbrir(sel, '');
+}, true);
+document.addEventListener('keydown', e=>{
+  const sel = e.target;
+  if(!kxComboApto(sel) || _kxCombo || e.ctrlKey || e.metaKey || e.altKey) return;
+  if(e.key.length===1 && e.key!==' '){ e.preventDefault(); kxComboAbrir(sel, e.key); }
+  else if(e.key==='Enter' || e.key===' ' || e.key==='F4' || (e.key==='ArrowDown' && e.altKey)){ e.preventDefault(); kxComboAbrir(sel, ''); }
+}, true);
+window.addEventListener('resize', ()=>kxComboCerrar(false));
+document.addEventListener('scroll', e=>{ if(_kxCombo && !_kxCombo.pop.contains(e.target)) kxComboCerrar(false); }, true);
+
+// ── Recetas: búsqueda por número, sin importar tildes ──
+window.filtrarRecetas = filtrarRecetas = function(texto){
+  const palabras = kxSinTildes(texto).trim().split(/\s+/).filter(Boolean);
+  const coincide = str=>{ const pd = kxSinTildes(str).split(/[\s\-—().,/*]+/); return palabras.every(p=>pd.some(w=>w.startsWith(p) || kxCompacto(w).startsWith(kxCompacto(p)))); };
+  const numeros = palabras.filter(p=>/^\d+$/.test(p));
+  const textoId = palabras.length===1 ? palabras[0].replace(/\s/g,'') : '';
+  let visibles = 0;
+  DB.recetas.forEach(r=>{
+    const card = document.getElementById('receta-card-'+r.id);
+    if(!card) return;
+    let mostrar = true;
+    if(palabras.length){
+      const num = kxNumReceta(r.id);
+      const porNumero = numeros.length===palabras.length && numeros.length===1 && num===numeros[0];
+      const porId = textoId.length>=4 && /^rec/.test(textoId) && kxSinTildes(r.id).startsWith(textoId);
+      const porNombre = coincide(r.nombre);
+      const porIngrediente = !numeros.length && (r.ingredientes||[]).some(ing=>{
+        if(ing.rec){ const sub = getReceta(ing.rec); return sub && coincide(sub.nombre); }
+        const ins = getInsumo(ing.ins); return ins && coincide(ins.desc);
+      });
+      mostrar = porNumero || porId || porNombre || porIngrediente;
+    }
+    card.style.display = mostrar ? '' : 'none';
+    if(mostrar) visibles++;
+  });
+  let aviso = document.getElementById('rec-sin-resultados');
+  if(!visibles && palabras.length){
+    if(!aviso){
+      aviso = document.createElement('div'); aviso.id = 'rec-sin-resultados'; aviso.className = 'card';
+      document.getElementById('recetas-grid').appendChild(aviso);
+    }
+    aviso.innerHTML = `<div class="empty-state"><div class="es-icon">🔍</div><h4>Sin resultados</h4><p>Ninguna receta coincide con "${kxEsc(texto)}". Podés buscar por nombre, ingrediente o número de receta (ej.: 131).</p></div>`;
+    aviso.style.display = '';
+  } else if(aviso){ aviso.style.display = 'none'; }
+};
+(function(){
+  const b = document.getElementById('rec-buscador');
+  if(b) b.placeholder = '🔍 Buscar receta, ingrediente o número (ej: francés, harina, 131)';
+})();
+// Buscador general (arriba): recetas por nombre o número, y lleva a la receta
+function kxIrAReceta(r){
+  irAPagina('recetas'); cerrarBusquedaGlobal();
+  setTimeout(()=>{
+    const b = document.getElementById('rec-buscador');
+    const num = kxNumReceta(r.id);
+    if(b){ b.value = num || r.nombre; filtrarRecetas(b.value); }
+    const card = document.getElementById('receta-card-'+r.id);
+    if(card) card.scrollIntoView({behavior:'smooth', block:'start'});
+  }, 250);
+}
 
 </script>
 </body>
